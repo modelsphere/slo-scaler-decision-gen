@@ -22,9 +22,11 @@ from urllib.parse import parse_qs, urlparse
 log = logging.getLogger(__name__)
 
 
-def make_handler(snapshot_fn, ready_fn=lambda: True, fleets_fn=None):
+def make_handler(snapshot_fn, ready_fn=lambda: True, fleets_fn=None,
+                 fleets_ready_fn=lambda: True):
     """Factory. snapshot_fn() → decision payload dict. ready_fn() → bool.
-    fleets_fn() → /fleets payload; None serves 404 on /fleets."""
+    fleets_fn() → /fleets payload; None serves 404 on /fleets.
+    fleets_ready_fn() → bool: the fleet step has finished a pass."""
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "DecisionGen/0.1"
@@ -53,7 +55,7 @@ def make_handler(snapshot_fn, ready_fn=lambda: True, fleets_fn=None):
                 ]
                 self._respond(200, {**payload, "decisions": decisions})
             elif path == "/fleets" and fleets_fn is not None:
-                if not ready_fn():
+                if not fleets_ready_fn():
                     return self._respond(
                         503, {"status": "not_ready", "reason": "no tick yet"})
                 self._respond(200, fleets_fn())
@@ -74,10 +76,11 @@ def make_handler(snapshot_fn, ready_fn=lambda: True, fleets_fn=None):
     return Handler
 
 
-def serve(port, snapshot, ready=lambda: True, fleets=None):
+def serve(port, snapshot, ready=lambda: True, fleets=None,
+          fleets_ready=lambda: True):
     """Block forever. Binds on all interfaces."""
     server = ThreadingHTTPServer(
-        ("0.0.0.0", port), make_handler(snapshot, ready, fleets))
+        ("0.0.0.0", port), make_handler(snapshot, ready, fleets, fleets_ready))
     log.info("decision-gen listening on :%d", port)
     try:
         server.serve_forever()

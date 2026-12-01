@@ -277,10 +277,19 @@ class FleetManager:
         self._resolve = resolve_placement
         self._lock = threading.Lock()
         self._last = {"mode": mode, "fleets": []}
+        # Set once a full pass has finished. Until then the empty list above
+        # is a placeholder, not "there are no fleets". Mode off has nothing
+        # to wait for.
+        self._ticked = threading.Event()
+        if mode == "off":
+            self._ticked.set()
 
     def snapshot(self):
         with self._lock:
             return self._last
+
+    def ready(self):
+        return self._ticked.is_set()
 
     def tick(self):
         """One pass over every fleet. Never raises: a failure here must not
@@ -298,6 +307,7 @@ class FleetManager:
             out["fleets"].append(self._one(obj))
         with self._lock:
             self._last = out
+        self._ticked.set()
 
     def _list(self):
         api = self._custom()
@@ -317,6 +327,11 @@ class FleetManager:
     def _one(self, obj):
         meta = obj.get("metadata") or {}
         ns, name = meta.get("namespace"), meta.get("name")
+        if meta.get("deletionTimestamp"):
+            # Finalizer still running; a write would only be a gateway push
+            # for a route that is being torn down.
+            log.info("fleet %s/%s: deleting; skipped", ns, name)
+            return {"namespace": ns, "name": name, "result": "deleting"}
         try:
             view = self.resolve(obj)
             action = decide(view, self.mode)
@@ -324,8 +339,10 @@ class FleetManager:
         except Exception as e:      # noqa: BLE001 — per-fleet isolation
             log.exception("fleet %s/%s: failed", ns, name)
             return {"namespace": ns, "name": name, "result": f"error: {e}"}
-        log.info("fleet %s/%s: %s computed=%s", ns, name, view.result,
-                 _fmt_policy(view.computed))
+        level = (logging.WARNING
+                 if view.result.startswith(("error", "conflict")) else logging.INFO)
+        log.log(level, "fleet %s/%s: %s computed=%s", ns, name, view.result,
+                _fmt_policy(view.computed))
         return to_wire(view)
 
     def resolve(self, obj):
@@ -403,10 +420,13 @@ class FleetManager:
 
     def _apply(self, namespace, name, body):
         api = self._custom()
-        # A pre-serialised body goes out verbatim under any content type in
-        # every supported client version; JSON is valid YAML for apply.
+        # A dict, not a pre-serialised string: kubernetes>=35 validates the
+        # body's type and refuses a str, and both the old client (which
+        # special-cases this content type) and the new one (which serialises
+        # any structured body for a +yaml type) send a dict as JSON, which
+        # is valid YAML for apply. Pinned by test_apply_on_the_wire.
         api.patch_namespaced_custom_object(
-            GROUP, VERSION, namespace, PLURAL, name, json.dumps(body),
+            GROUP, VERSION, namespace, PLURAL, name, body,
             field_manager=FIELD_MANAGER, force=False,
             _content_type="application/apply-patch+yaml",
         )

@@ -103,7 +103,8 @@ def test_fleets_endpoint_gated_on_ready_and_404_without_manager():
     port = _find_free_port()
     httpd = server.ThreadingHTTPServer(
         ("127.0.0.1", port),
-        server.make_handler(lambda: snapshot, lambda: state["ready"], lambda: payload),
+        server.make_handler(lambda: snapshot, lambda: True, lambda: payload,
+                            lambda: state["ready"]),
     )
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:

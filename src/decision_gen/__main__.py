@@ -85,7 +85,7 @@ def main():
         # on "controller has attempted a real tick" — serving the boot
         # placeholder as if it were data is the empty-decisions bug.
         serve(port=port, snapshot=controller.snapshot, ready=controller.ready,
-              fleets=fleets.snapshot)
+              fleets=fleets.snapshot, fleets_ready=fleets.ready)
     finally:
         controller.stop()
         slo.stop()

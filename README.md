@@ -52,7 +52,7 @@ That stage is pure too: same inputs, same allocation.
 
 ```bash
 make dev     # editable install with test extras
-make test    # 311 tests, no cluster and no Prometheus needed
+make test    # 314 tests, no cluster and no Prometheus needed
 make run     # against your current kubeconfig
 ```
 

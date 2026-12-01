@@ -70,7 +70,9 @@ class FakeCustom:
                                        body, **kw):
         if self.apply_error:
             raise self.apply_error
-        self.applied.append((ns, name, json.loads(body), kw))
+        # The real client (>=35) refuses a str body; so does this fake.
+        assert isinstance(body, dict), type(body)
+        self.applied.append((ns, name, body, kw))
 
 
 def _mgr(mode, items, placements, **custom_kw):
@@ -305,18 +307,29 @@ def test_list_failure_is_reported_and_crd_absent_is_empty():
 class _CountingFleets:
     def __init__(self):
         self.calls = 0
+        self.ctl = None
+        self.seen = None
 
     def tick(self):
         self.calls += 1
+        if self.ctl is not None:
+            self.seen = self.ctl.snapshot()
 
 
-def test_controller_runs_fleet_step_after_publish(fake_slo, fake_k8s, fake_signals, clock):
-    fake_k8s.capacity = {"p": 8}
+def test_controller_runs_fleet_step_after_publish(
+        fake_slo, fake_k8s, fake_signals, clock, cr_spec):
+    fake_slo.set("ns", "svc", cr_spec)
+    fake_k8s.placements[("ns", "svc")] = _placement("ns", "svc", 2)
+    fake_k8s.capacity = {"H100": 64}
+    fake_signals.set_replicas_ready(2)
     fl = _CountingFleets()
     ctl = Controller(slo=fake_slo, k8s=fake_k8s, signals=fake_signals,
                      clock=clock, fleets=fl)
+    fl.ctl = ctl
     ctl.tick()
     assert fl.calls == 1
+    # The fleet step saw this tick's published snapshot, not the boot one.
+    assert [d["serviceId"] for d in fl.seen["decisions"]] == ["svc"]
 
 
 def test_controller_runs_fleet_step_even_when_decide_raises(
@@ -332,3 +345,70 @@ def test_controller_runs_fleet_step_even_when_decide_raises(
     with pytest.raises(RuntimeError):
         ctl.tick()
     assert fl.calls == 1
+
+
+def test_fleets_not_ready_until_first_pass():
+    m, _ = _mgr("dry-run", [_fleet(TWO)], PL)
+    assert not m.ready()
+    m.tick()
+    assert m.ready()
+    assert FleetManager("off", lambda: None, lambda ns, svc: None).ready()
+
+
+def test_deleting_fleet_is_skipped():
+    obj = _fleet(TWO)
+    obj["metadata"]["deletionTimestamp"] = "2026-12-01T00:00:00Z"
+    m, api = _mgr("apply", [obj], PL)
+    m.tick()
+    assert api.applied == [] and m.snapshot()["fleets"][0]["result"] == "deleting"
+
+
+def test_apply_on_the_wire():
+    """The real client, against a local HTTP server: what the API server
+    would receive. The fake above cannot catch a client-side refusal."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from kubernetes import client
+
+    seen = {}
+
+    class H(BaseHTTPRequestHandler):
+        def do_PATCH(self):
+            n = int(self.headers["Content-Length"])
+            seen.update(path=self.path, ct=self.headers["Content-Type"],
+                        body=json.loads(self.rfile.read(n)))
+            out = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        cfg = client.Configuration()
+        cfg.host = f"http://127.0.0.1:{httpd.server_port}"
+        api = client.CustomObjectsApi(client.ApiClient(cfg))
+
+        class Lister:
+            def list_cluster_custom_object(self, *a):
+                return {"items": [_fleet(TWO)]}
+
+            def patch_namespaced_custom_object(self, *a, **kw):
+                return api.patch_namespaced_custom_object(*a, **kw)
+
+        m = FleetManager("apply", lambda: Lister(),
+                         lambda ns, svc: PL.get((ns, svc)))
+        m.tick()
+        assert m.snapshot()["fleets"][0]["result"] == "written"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert seen["ct"] == "application/apply-patch+yaml"
+    assert seen["path"] == ("/apis/routing.modelsphere.dev/v1alpha1/namespaces/"
+                            "llm-route/modelfleets/f?fieldManager=decision-gen&force=false")
+    assert set(seen["body"]["spec"]) == {"trafficPolicy"}
