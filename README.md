@@ -13,7 +13,8 @@ and see exactly what it thinks, without anything moving.
   LLMSLORequirement CRs ─┐
   JobSLORequirement CRs ─┤
   Kubernetes workloads ──┼─▶ slo-scaler-decision-gen ─▶ GET /decisions ─▶ operator
-  Prometheus signals ────┘         (60s tick)
+  Prometheus signals ────┤         (60s tick)       │
+  ModelFleet CRs ────────┘                          └─▶ ModelFleet spec.trafficPolicy (SSA)
 ```
 
 ## What it decides on
@@ -51,7 +52,7 @@ That stage is pure too: same inputs, same allocation.
 
 ```bash
 make dev     # editable install with test extras
-make test    # 183 tests, no cluster and no Prometheus needed
+make test    # 311 tests, no cluster and no Prometheus needed
 make run     # against your current kubeconfig
 ```
 
@@ -65,8 +66,44 @@ ClusterRole, the Deployment, and the ServiceAccount for this process —
 this repository only builds the image. Released images are published to
 Docker Hub as `4pdosc/llm-scaler-decision-gen:<version>`.
 
-RBAC is read-only apart from the CR watches: this process never writes to
-the cluster.
+RBAC is read-only with one exception: this process writes one field,
+`ModelFleet.spec.trafficPolicy`, by Server-Side Apply under field manager
+`decision-gen`, and only when `TRAFFIC_POLICY_MODE=apply`. That needs `patch`
+on `modelfleets.routing.modelsphere.dev`. Nothing else is ever written.
+
+## ModelFleet traffic policy (v0)
+
+A model served on several GPU types is a `ModelFleet`: one member per GPU
+type, behind one model name. The gateway splits each request across members
+by tier and weight. The console owns the fleet's spec, autoconfig owns its
+status, and decision-gen owns `spec.trafficPolicy`.
+
+Each tick, after `/decisions` is published, decision-gen:
+
+1. lists every ModelFleet;
+2. resolves each member through `spec.members[].backend.serviceRef`
+   (`<namespace>/<serviceId>`, both parts required) to its workload, GPU pool
+   and committed replicas, with the same lookup scaling uses. ModelRoutes are
+   not read; a member without `serviceRef` is unresolved;
+3. computes the v0 policy: every member in tier 0, weight proportional to
+   committed replicas, summing to 10000;
+4. on fleets annotated `decision-gen.modelsphere.dev/traffic-policy: managed`,
+   and only in `apply` mode, applies it.
+
+A write is skipped when the policy routes the same as the live one (only
+name, tier and weight count; each write is a gateway config push). The fleet
+is held, with nothing written, while any member is unresolved, all replicas
+are 0, or `status.observedGeneration` is behind `metadata.generation`. A
+conflict with another field manager is reported, never forced. Removing the
+annotation releases the field and the fleet returns to an even split.
+`members[].disabled` and `defaultMember` are never touched.
+
+Run exactly one decision-gen per cluster: two processes under one field
+manager overwrite each other's policy.
+
+`GET /fleets` shows, per fleet, the resolved members, the computed and live
+policies, and the result of the last tick (`written`, `unchanged`,
+`held: …`, `conflict: …`, `dry-run: would write`, `not-managed`, …).
 
 ## HTTP surface
 
@@ -75,6 +112,7 @@ the cluster.
 | GET | `/decisions` | the current decision list |
 | GET | `/healthz` | liveness |
 | GET | `/readyz` | readiness |
+| GET | `/fleets` | ModelFleet view and traffic-policy results; unready until the first tick, like `/decisions` |
 
 `/decisions` and `/readyz` both stay unready until the controller has completed a
 real tick. Serving the boot placeholder as though it were data looks exactly like
@@ -104,6 +142,7 @@ All by environment variable:
 | `PROM_URL` | `http://kube-prometheus-stack-prometheus.monitoring:9090` | where the signals come from |
 | `PROM_TIMEOUT_S` | `5` | per-query timeout |
 | `DEFAULT_GPU_POOL` | unset | pool for a workload with no GPU-product pin; unset means the cluster's largest pool with a schedulable GPU, counting GPUs on all its nodes |
+| `TRAFFIC_POLICY_MODE` | `dry-run` | `off`: no fleet reads. `dry-run`: compute and show on `/fleets`, never write. `apply`: write opted-in fleets. Any other value stops the process at startup |
 | `LOG_LEVEL` | `INFO` | applies to this process only — the Kubernetes client dumps whole HTTP bodies at DEBUG and is capped at WARNING regardless |
 
 ## Building the image
@@ -135,6 +174,7 @@ docker build \
 | `slo_store.py` | in-memory cache of the SLO CRs, kept current by a watch |
 | `k8s_state.py` | workload resolution, placement, pool capacity |
 | `snapshot.py` | the `/decisions` wire format |
+| `fleet.py` | ModelFleet resolution and the v0 traffic policy; the only code that writes to the cluster |
 | `server.py` | read-only HTTP handlers over the snapshot |
 
 The one-owner-per-concern arrangement is load-bearing: every PromQL string is in
