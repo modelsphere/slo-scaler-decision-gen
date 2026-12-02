@@ -52,7 +52,7 @@ That stage is pure too: same inputs, same allocation.
 
 ```bash
 make dev     # editable install with test extras
-make test    # 314 tests, no cluster and no Prometheus needed
+make test    # 315 tests, no cluster and no Prometheus needed
 make run     # against your current kubeconfig
 ```
 
@@ -86,7 +86,8 @@ Each tick, after `/decisions` is published, decision-gen:
    and committed replicas, with the same lookup scaling uses. ModelRoutes are
    not read; a member without `serviceRef` is unresolved;
 3. computes the v0 policy: every member in tier 0, weight proportional to
-   committed replicas, summing to 10000;
+   committed replicas, in whole percent summing to 100 (a member with
+   replicas gets at least 1);
 4. on fleets annotated `decision-gen.modelsphere.dev/traffic-policy: managed`,
    and only in `apply` mode, applies it.
 

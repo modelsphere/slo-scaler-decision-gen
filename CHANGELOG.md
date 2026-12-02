@@ -17,7 +17,7 @@ no `v` prefix; each tag publishes the image
   `GET /fleets`. On fleets annotated
   `decision-gen.modelsphere.dev/traffic-policy: managed` it writes
   `spec.trafficPolicy`: every member in tier 0, with weight proportional to
-  committed replicas, summing to 10000. The write is a Server-Side Apply of
+  committed replicas, in whole percent summing to 100. The write is a Server-Side Apply of
   that field only, under field manager `decision-gen`, never forced. It is
   sent only when a member's tier or weight changes, and is held while any
   member is unresolved, all replicas are 0, or autoconfig has not observed

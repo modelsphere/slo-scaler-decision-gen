@@ -99,18 +99,28 @@ def test_parse_service_ref():
 
 def test_policy_v0_sums_and_rounds_stably():
     p = policy_v0({"b": 1, "a": 2})
-    assert p == [{"name": "a", "tier": 0, "weight": 6667},
-                 {"name": "b", "tier": 0, "weight": 3333}]
+    assert p == [{"name": "a", "tier": 0, "weight": 67},
+                 {"name": "b", "tier": 0, "weight": 33}]
     three = policy_v0({"x": 1, "y": 1, "z": 1})
-    assert [m["weight"] for m in three] == [3334, 3333, 3333]  # tie → by name
+    assert [m["weight"] for m in three] == [34, 33, 33]  # tie → by name
     for reps in ({"a": 1}, {"a": 3, "b": 7, "c": 0}, {"a": 1, "b": 1, "c": 1, "d": 4}):
-        assert sum(m["weight"] for m in policy_v0(reps)) == 10000
-    assert policy_v0({"only": 5}) == [{"name": "only", "tier": 0, "weight": 10000}]
+        assert sum(m["weight"] for m in policy_v0(reps)) == 100
+    assert policy_v0({"only": 5}) == [{"name": "only", "tier": 0, "weight": 100}]
+
+
+def test_policy_v0_small_share_never_rounds_out_of_rotation():
+    # 1 of 300 replicas is 0.33%, which rounds to 0 at whole percent.
+    p = {m["name"]: m["weight"] for m in policy_v0({"big": 299, "small": 1})}
+    assert p == {"big": 99, "small": 1}
+    many = {f"m{i:02d}": 1 for i in range(31)}
+    many["huge"] = 10000
+    w = {m["name"]: m["weight"] for m in policy_v0(many)}
+    assert sum(w.values()) == 100 and min(w.values()) == 1 and w["huge"] == 69
 
 
 def test_policy_v0_zero_member_listed_and_all_zero_is_none():
     p = policy_v0({"a": 0, "b": 2})
-    assert {m["name"]: m["weight"] for m in p} == {"a": 0, "b": 10000}
+    assert {m["name"]: m["weight"] for m in p} == {"a": 0, "b": 100}
     assert policy_v0({"a": 0, "b": 0}) is None
 
 
@@ -124,7 +134,7 @@ def test_same_policy_ignores_reason_revision_and_order():
     live = {"members": list(reversed(computed)), "reason": "old", "revision": 9}
     assert same_policy(live, computed)
     # Tier omitted on the live object means 0, as autoconfig reads it.
-    live2 = {"members": [{"name": "a", "weight": 5000}, {"name": "b", "weight": 5000}]}
+    live2 = {"members": [{"name": "a", "weight": 50}, {"name": "b", "weight": 50}]}
     assert same_policy(live2, computed)
     assert not same_policy(None, computed)
     assert not same_policy({"members": computed[:1]}, computed)
@@ -148,7 +158,7 @@ def test_resolve_two_cards():
 def test_member_service_in_another_namespace():
     obj = _fleet([_member("x", "other-ns/svc")])
     v = _view(obj, {("other-ns", "svc"): _placement("other-ns", "svc", 1)})
-    assert v.members[0].problem is None and v.computed[0]["weight"] == 10000
+    assert v.members[0].problem is None and v.computed[0]["weight"] == 100
 
 
 @pytest.mark.parametrize("members, placements, why", [
@@ -198,8 +208,8 @@ def test_write_body_is_only_traffic_policy():
         "spec": {"trafficPolicy": {
             # disabled member keeps its computed weight; autoconfig keeps it
             # out of rotation, and we never touch the flag.
-            "members": [{"name": "a100", "tier": 0, "weight": 6667},
-                        {"name": "h100", "tier": 0, "weight": 3333}],
+            "members": [{"name": "a100", "tier": 0, "weight": 67},
+                        {"name": "h100", "tier": 0, "weight": 33}],
             "reason": "v0: tier 0, weight by committed replicas (a100=2, h100=1)",
             "revision": 5,
         }},

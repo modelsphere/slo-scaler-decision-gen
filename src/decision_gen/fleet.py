@@ -52,9 +52,11 @@ MANAGED_VALUE = "managed"
 # it lives in exactly one place.
 SERVICE_REF_PATH = ("backend", "serviceRef")
 
-# What the plugin and autoconfig renormalise each tier to; using the same
-# total makes our weights readable next to status.effectiveWeight.
-WEIGHT_TOTAL = 10000
+# The total decision-gen's weights sum to: whole percent. The plugin treats
+# weights as relative (0..10000 allowed), so any total routes the same;
+# percent is what people read and write. autoconfig still renormalises each
+# tier to 10000 in status.effectiveWeight.
+WEIGHT_TOTAL = 100
 REASON_MAX = 256  # CRD maxLength on trafficPolicy.reason
 
 MODES = ("off", "dry-run", "apply")
@@ -86,7 +88,12 @@ def policy_v0(replicas):
     Every member is in tier 0. Weights sum to exactly WEIGHT_TOTAL by
     largest-remainder rounding, ties broken by name, so the same input
     always gives the same output — an unstable split would be a write, and
-    a gateway config push, on every tick."""
+    a gateway config push, on every tick.
+
+    A member with replicas never gets 0: at whole-percent steps a share
+    under 0.5% would round to 0, and weight 0 takes a member out of
+    rotation. It gets 1, taken from the largest weight (ties by name). The
+    CRD allows at most 32 members, so the total always fits."""
     total = sum(replicas.values())
     if total <= 0:
         return None
@@ -101,6 +108,11 @@ def policy_v0(replicas):
         rems.append((-r, name))
     for _, name in sorted(rems)[:left]:
         weights[name] += 1
+    for name in names:
+        if replicas[name] > 0 and weights[name] == 0:
+            donor = min(names, key=lambda n: (-weights[n], n))
+            weights[donor] -= 1
+            weights[name] = 1
     return [{"name": n, "tier": 0, "weight": weights[n]} for n in names]
 
 
