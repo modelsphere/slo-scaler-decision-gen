@@ -3,6 +3,8 @@
 Process layout:
   - controller thread: 60s ticker, owns writes to the decision snapshot
   - HTTP thread:       read-only handlers over the snapshot
+  - the controller thread also runs the ModelFleet step after each publish
+    (fleet.py), the only code that writes to the cluster
 """
 
 import logging
@@ -12,6 +14,7 @@ from kubernetes import config as kube_config
 from kubernetes.config.config_exception import ConfigException
 
 from decision_gen.controller import Controller
+from decision_gen.fleet import FleetManager
 from decision_gen.k8s_state import K8sState
 from decision_gen.server import serve
 from decision_gen.signals import Signals
@@ -54,6 +57,14 @@ def main():
     slo = SLOStore()                                    # llmslorequirements
     slo_job = SLOStore(plural="jobslorequirements")     # jobslorequirements
     k8s = K8sState()
+    # Fail at startup on a typo: a mode we don't recognise must never be
+    # read as "apply" or silently as "off".
+    fleets = FleetManager(
+        mode=os.environ.get("TRAFFIC_POLICY_MODE", "dry-run"),
+        custom_api=k8s._custom_api,
+        resolve_placement=k8s.resolve_placement,
+    )
+    log.info("traffic policy mode: %s", fleets.mode)
     signals = Signals(
         base_url=os.environ.get(
             "PROM_URL",
@@ -63,7 +74,7 @@ def main():
     )
     controller = Controller(
         slo=slo, k8s=k8s, signals=signals, tick_seconds=tick_seconds,
-        slo_job=slo_job,
+        slo_job=slo_job, fleets=fleets,
     )
 
     try:
@@ -73,7 +84,8 @@ def main():
         # ready gates /readyz (kube endpoints) and /decisions (direct hits)
         # on "controller has attempted a real tick" — serving the boot
         # placeholder as if it were data is the empty-decisions bug.
-        serve(port=port, snapshot=controller.snapshot, ready=controller.ready)
+        serve(port=port, snapshot=controller.snapshot, ready=controller.ready,
+              fleets=fleets.snapshot, fleets_ready=fleets.ready)
     finally:
         controller.stop()
         slo.stop()

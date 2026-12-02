@@ -57,9 +57,12 @@ def _kinds_needed(cr_spec, signal):
 
 class Controller:
     def __init__(self, slo, k8s, signals, tick_seconds=60, clock=time.time,
-                 slo_job=None):
+                 slo_job=None, fleets=None):
         self.slo = slo
         self.slo_job = slo_job  # JobSLO watcher; None in tests that only exercise LLM
+        # FleetManager: ModelFleet trafficPolicy. Runs after the snapshot
+        # is published and never touches it; None disables the step.
+        self.fleets = fleets
         self.k8s = k8s
         self.signals = signals
         self.tick_seconds = tick_seconds
@@ -174,6 +177,11 @@ class Controller:
             self._decide(now, crs, crs_job, t0)
         finally:
             self._publish(specs)
+            # After publish, on every tick including one that raised: the
+            # fleet step reads its own inputs and cannot change /decisions.
+            # FleetManager.tick never raises.
+            if self.fleets is not None:
+                self.fleets.tick()
 
     def _decide(self, now, crs, crs_job, t0):
         """Steps 2-6 of the tick: per-service step, planner, commit."""

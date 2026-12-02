@@ -8,6 +8,25 @@ no `v` prefix; each tag publishes the image
 
 ## [Unreleased]
 
+### Added
+- ModelFleet traffic policy, v0 (#18). Each tick, after `/decisions` is
+  published, decision-gen reads every `ModelFleet`
+  (`routing.modelsphere.dev/v1alpha1`), resolves each member through
+  `spec.members[].backend.serviceRef` (`<namespace>/<serviceId>`) to its
+  workload, GPU pool and committed replicas, and serves the result on
+  `GET /fleets`. On fleets annotated
+  `decision-gen.modelsphere.dev/traffic-policy: managed` it writes
+  `spec.trafficPolicy`: every member in tier 0, with weight proportional to
+  committed replicas, in whole percent summing to 100. The write is a Server-Side Apply of
+  that field only, under field manager `decision-gen`, never forced. It is
+  sent only when a member's tier or weight changes, and is held while any
+  member is unresolved, all replicas are 0, or autoconfig has not observed
+  the last change. Removing the annotation releases the field. No scaling
+  decision changes.
+- `TRAFFIC_POLICY_MODE` (`off` | `dry-run` | `apply`, default `dry-run`).
+  An unknown value stops the process at startup. Writing needs `patch` on
+  `modelfleets`, in addition to `get`/`list`/`watch`.
+
 ### Fixed
 - A tick with a missing signal (a missing series, or a stale request log)
   pauses the scale-down comfort streak instead of restarting it: the gap is

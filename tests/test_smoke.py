@@ -94,3 +94,31 @@ def test_decisions_filtering():
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_fleets_endpoint_gated_on_ready_and_404_without_manager():
+    payload = {"mode": "dry-run", "fleets": [{"name": "f", "result": "unchanged"}]}
+    snapshot = {"apiVersion": "llmscaling.inference.x-k8s.io/v1alpha1", "decisions": []}
+    state = {"ready": False}
+    port = _find_free_port()
+    httpd = server.ThreadingHTTPServer(
+        ("127.0.0.1", port),
+        server.make_handler(lambda: snapshot, lambda: True, lambda: payload,
+                            lambda: state["ready"]),
+    )
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        s, body = _get(port, "/fleets")
+        assert s == 503 and body["status"] == "not_ready"
+        state["ready"] = True
+        assert _get(port, "/fleets") == (200, payload)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    httpd, port = _start(snapshot)
+    try:
+        assert _get(port, "/fleets")[0] == 404
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
