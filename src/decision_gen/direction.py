@@ -16,8 +16,9 @@ direction snaps to committed. No asymmetry, no exceptions.
   - RAMP_UP   (physical < committed): executor is still adding
               replicas. A proposal below committed would shed in-flight
               capacity we haven't even received yet. Freeze up —
-              except a gated shed, which may drop to the ready count
-              so a ramp stuck on Pending pods can't pin them forever.
+              except a gated shed, which passes down to a floor no
+              lower than the ready count, so a ramp stuck on Pending
+              pods can't pin them forever.
   - IN_DRAIN  (physical > committed): executor is draining after a
               shed. A proposal above committed would "grow back" into
               the not-yet-drained surplus. Freeze down.
@@ -63,19 +64,19 @@ def reconcile(proposed, committed, phase, shed_floor=None):
     freezes. Both freezes carry the same shape so callers / tests can
     pattern-match the prefix `freeze-`.
 
-    `shed_floor` (the ready count, passed only when the proposal is a
-    shed) lets a shed through RAMP_UP down to that floor. Only the
-    not-ready surplus comes off: a ReplicaSet deletes unscheduled /
-    Pending / not-Ready pods first. Shed gates (down-cooldown + comfort
-    sustain since the last commit) already keep this out of a normal
-    ramp, so it only fires when a ramp is stuck (#20).
+    `shed_floor`, passed only when the proposal is a shed, lets it
+    through RAMP_UP down to that floor (#20). Callers pass a floor no
+    lower than the ready count, so only the not-ready surplus comes off:
+    a ReplicaSet deletes unscheduled / Pending / not-Ready pods first.
+    Shed gates (down-cooldown + comfort sustain since the last commit)
+    keep this out of a normal ramp.
     """
     if phase is Phase.IN_DRAIN and proposed > committed:
         return committed, f"freeze-in-drain proposed={proposed} committed={committed}"
     if phase is Phase.RAMP_UP and proposed < committed:
         if shed_floor is not None:
             return max(proposed, shed_floor), (
-                f"shed-in-ramp proposed={proposed} ready={shed_floor} "
+                f"shed-in-ramp proposed={proposed} floor={shed_floor} "
                 f"committed={committed}")
         return committed, f"freeze-ramp-up proposed={proposed} committed={committed}"
     return proposed, ""

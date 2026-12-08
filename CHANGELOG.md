@@ -30,10 +30,11 @@ no `v` prefix; each tag publishes the image
 ### Fixed
 - A ramp-up stuck on pods that never become Ready no longer pins the service
   at its committed count forever (#20). While ready < committed, a shed
-  (`r1c-shed` / `rjob-shed`) now passes, floored at the ready count (per role
-  on pdengine), with reason `shed-in-ramp`: only the not-ready surplus comes
-  off. The shed gates already keep this out of a normal ramp. A step-up
-  below committed still freezes (`freeze-ramp-up`).
+  (`r1c-shed` / `rjob-shed`) now passes with reason `shed-in-ramp`: one step
+  off committed, never below the ready count (per role on pdengine), so only
+  the not-ready surplus comes off and a short dip in ready pods can't turn
+  one step into a big cut. The shed gates already keep this out of a normal
+  ramp. A step-up below committed still freezes (`freeze-ramp-up`).
 - A tick with a missing signal (a missing series, or a stale request log)
   pauses the scale-down comfort streak instead of restarting it: the gap is
   not counted as comfort, and the comfort before it is kept. A violated or

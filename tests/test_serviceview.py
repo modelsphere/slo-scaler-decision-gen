@@ -621,16 +621,19 @@ def test_stale_log_blocks_the_clamped_rejection_fire_alarm():
 
 # ---------- #20: stuck ramp-up sheds the not-ready surplus ----------
 
-def _stuck_ramp(readings, ticks=60):
-    """committed=6 (seeded from spec), ready stuck at 2 for `ticks` min."""
-    p = Placement("ns", "svc", "deployment", "p", 8, "svc", spec_replicas=6)
+def _stuck_ramp(readings, physical=2, committed=6, ticks=60):
+    """`committed` seeded from spec, ready stuck at `physical`."""
+    p = Placement("ns", "svc", "deployment", "p", 8, "svc",
+                  spec_replicas=committed)
     v = ServiceView("ns", "svc")
-    ts = [v.step(readings, p, CR, physical=2, now=tick * 60.0)
+    ts = [v.step(readings, p, CR, physical=physical, now=tick * 60.0)
           for tick in range(ticks)]
     return v, ts
 
 
-def test_stuck_ramp_comfortable_sheds_to_ready_count():
+def test_stuck_ramp_comfortable_sheds_one_step_off_committed():
+    """ready 2 of 6: the shed takes one step off committed (6→5), not
+    down to the ready count — a short dip must not become a big cut."""
     v, ts = _stuck_ramp(comfy_readings())
     assert v.committed == 6
     shed = [t for t in ts if t.proposal is not None]
@@ -638,10 +641,18 @@ def test_stuck_ramp_comfortable_sheds_to_ready_count():
     t = shed[0]
     assert t.phase.value == "ramp-up"
     assert t.proposal.rule == "r1c-shed" and t.proposal.replicas == 1
-    assert t.want == 2                        # ready count, not 1
+    assert t.want == 5
     assert t.hold_reason.startswith("shed-in-ramp")
     # Never before the shed gates open.
     assert all(t.want == 6 for t in ts if t.since_change_s < DOWN_COOLDOWN_S)
+
+
+def test_stuck_ramp_shed_never_cuts_ready_pods():
+    """ready 7 of 8: one step off committed would be 8-2=6 and the
+    proposal is 7-2=5; both are floored at ready=7."""
+    _, ts = _stuck_ramp(comfy_readings(), physical=7, committed=8)
+    t = next(t for t in ts if t.proposal is not None)
+    assert t.proposal.replicas == 5 and t.want == 7
 
 
 def test_stuck_ramp_violated_still_freezes():

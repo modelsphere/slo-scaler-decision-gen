@@ -463,7 +463,7 @@ class TestControllerJobIntegration:
 class TestJobStuckRamp:
     """#20 on the job path: same direction rule as LLM."""
 
-    def test_stuck_ramp_sheds_to_ready_count(self, job_cr_spec):
+    def test_stuck_ramp_sheds_one_step_off_committed(self, job_cr_spec):
         view = ServiceView("ns", "svc")
         view.commit(6, now=0, cause="boot-seed")
         readings = {"queue_depth": Reading(0, "ok")}
@@ -472,5 +472,5 @@ class TestJobStuckRamp:
         t = view.step(readings, _placement(spec_replicas=6), job_cr_spec, 2,
                       DOWN_COOLDOWN_S + COMFORT_SUSTAIN_S, kind="job")
         assert t.proposal.rule == "rjob-shed" and t.proposal.replicas == 1
-        assert t.want == 2
+        assert t.want == 5                       # 6 - 1, not ready=2
         assert t.hold_reason.startswith("shed-in-ramp")

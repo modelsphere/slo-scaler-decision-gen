@@ -35,8 +35,8 @@ def test_i4_shed_proposal_during_drain_snaps_to_committed():
 
 def test_i4_mirror_ramp_up_growth_snap():
     """committed=40 (just grew from 34), physical still 34 → RAMP_UP.
-    A propose-below (e.g. quiet_shed off a quiet tick before the new
-    capacity lands) must snap back to 40."""
+    A propose-below that is not a shed (no `shed_floor`, e.g. a step-up
+    off the lagging ready count) must snap back to 40. Sheds: #20 below."""
     out, reason = reconcile(proposed=34, committed=40, phase=Phase.RAMP_UP)
     assert out == 40
     assert reason.startswith("freeze-ramp-up")
@@ -66,9 +66,9 @@ def test_equal_proposal_always_passes():
 
 # ---------- #20: a gated shed may leave a stuck ramp ----------
 
-def test_ramp_up_shed_drops_to_ready_count():
-    """committed=10, ready=3 (7 Pending). A shed proposing 2 takes off
-    only the not-ready surplus: want = ready = 3."""
+def test_ramp_up_shed_stops_at_floor():
+    """committed=10, ready=3 (7 Pending). A shed proposing 2 stops at
+    the floor the caller passed (here the ready count)."""
     out, reason = reconcile(2, 10, Phase.RAMP_UP, shed_floor=3)
     assert out == 3
     assert reason.startswith("shed-in-ramp")

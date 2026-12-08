@@ -62,6 +62,11 @@ Proposal = namedtuple("Proposal", ["replicas", "rule", "reason"])
 SHED_RULES = frozenset({"r1c-shed", "rjob-shed"})
 
 
+def shed_step(current):
+    """One R1c / job shed step off `current`: 15%, min 1."""
+    return max(1, math.ceil(current * R1C_STEP_FRAC))
+
+
 def fire_alarm(rejection_rate, current, rejection_count=None, slo_violated=False):
     """R1a: rejection ≥ 5% AND ≥5 rejections in window → multiplicative.
 
@@ -170,7 +175,7 @@ def evaluate_job(verdicts, current, gates):
         )
     if gates.shed_ready and all(
             v is Verdict.COMFORTABLE for v in verdicts.values()):
-        step = max(1, math.ceil(current * R1C_STEP_FRAC))
+        step = shed_step(current)
         return Proposal(
             replicas=current - step,
             rule="rjob-shed",
