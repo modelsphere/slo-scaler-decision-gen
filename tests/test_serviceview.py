@@ -617,3 +617,37 @@ def test_stale_log_blocks_the_clamped_rejection_fire_alarm():
     t = v.step(_with_log(burst, ok(3600.0)), PLACEMENT, CR, 3, now=60.0)
     assert t.proposal is None
     assert t.want == 3
+
+
+# ---------- #20: stuck ramp-up sheds the not-ready surplus ----------
+
+def _stuck_ramp(readings, ticks=60):
+    """committed=6 (seeded from spec), ready stuck at 2 for `ticks` min."""
+    p = Placement("ns", "svc", "deployment", "p", 8, "svc", spec_replicas=6)
+    v = ServiceView("ns", "svc")
+    ts = [v.step(readings, p, CR, physical=2, now=tick * 60.0)
+          for tick in range(ticks)]
+    return v, ts
+
+
+def test_stuck_ramp_comfortable_sheds_to_ready_count():
+    v, ts = _stuck_ramp(comfy_readings())
+    assert v.committed == 6
+    shed = [t for t in ts if t.proposal is not None]
+    assert shed, "no shed in 60 min of comfort on a stuck ramp"
+    t = shed[0]
+    assert t.phase.value == "ramp-up"
+    assert t.proposal.rule == "r1c-shed" and t.proposal.replicas == 1
+    assert t.want == 2                        # ready count, not 1
+    assert t.hold_reason.startswith("shed-in-ramp")
+    # Never before the shed gates open.
+    assert all(t.want == 6 for t in ts if t.since_change_s < DOWN_COOLDOWN_S)
+
+
+def test_stuck_ramp_violated_still_freezes():
+    """A violated step off the lagging ready count (2+1=3 < 6) must not
+    shrink committed."""
+    _, ts = _stuck_ramp(violated_readings())
+    fired = [t for t in ts if t.proposal is not None]
+    assert fired and all(t.want == 6 for t in ts)
+    assert all(t.hold_reason.startswith("freeze-ramp-up") for t in fired)

@@ -458,3 +458,19 @@ class TestControllerJobIntegration:
         clock.advance(1)
         c.tick()
         assert (ns, svc) not in c._views
+
+
+class TestJobStuckRamp:
+    """#20 on the job path: same direction rule as LLM."""
+
+    def test_stuck_ramp_sheds_to_ready_count(self, job_cr_spec):
+        view = ServiceView("ns", "svc")
+        view.commit(6, now=0, cause="boot-seed")
+        readings = {"queue_depth": Reading(0, "ok")}
+        view.step(readings, _placement(spec_replicas=6), job_cr_spec, 2,
+                  DOWN_COOLDOWN_S, kind="job")
+        t = view.step(readings, _placement(spec_replicas=6), job_cr_spec, 2,
+                      DOWN_COOLDOWN_S + COMFORT_SUSTAIN_S, kind="job")
+        assert t.proposal.rule == "rjob-shed" and t.proposal.replicas == 1
+        assert t.want == 2
+        assert t.hold_reason.startswith("shed-in-ramp")

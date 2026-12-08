@@ -461,6 +461,8 @@ class ServiceView:
                 (self.committed.prefill, self.committed.decode),
                 physical_pd,
             ),
+            shed_floor=(physical_pd if proposal is not None
+                        and proposal.rule in triggers.SHED_RULES else None),
         )
         if d_reason:
             hold_reason = d_reason
@@ -670,7 +672,9 @@ class ServiceView:
             hold_reason = ""
 
         # ---- want stage: post-direction (R5 symmetric, I4) ----
-        want, d_reason = direction.reconcile(est, self.committed, phase)
+        shed = proposal is not None and proposal.rule in triggers.SHED_RULES
+        want, d_reason = direction.reconcile(
+            est, self.committed, phase, shed_floor=physical if shed else None)
         if d_reason:
             hold_reason = d_reason
 

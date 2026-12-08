@@ -57,6 +57,10 @@ Gates = namedtuple("Gates", ["up_cooldown_open", "shed_ready"])
 # numbers, for §8 logs.
 Proposal = namedtuple("Proposal", ["replicas", "rule", "reason"])
 
+# Shed rules: the only proposals direction.reconcile lets below committed
+# in RAMP_UP (to the ready count; #20).
+SHED_RULES = frozenset({"r1c-shed", "rjob-shed"})
+
 
 def fire_alarm(rejection_rate, current, rejection_count=None, slo_violated=False):
     """R1a: rejection ≥ 5% AND ≥5 rejections in window → multiplicative.

@@ -908,3 +908,23 @@ def test_controller_replica_max_removed_and_readded_full_cycle(
     assert ctl.snapshot()["decisions"] == [
         {"namespace": "ns", "serviceId": "svc", "replicas": {"active": 2}}
     ]
+
+def test_direction_reconcile_pd_shed_in_ramp_floors_per_role():
+    # #20: decode is stuck ramping (committed 4, ready 1). A shed that
+    # takes decode to 3 passes, floored at that role's ready count;
+    # the settled prefill role passes through untouched.
+    committed = pd.PdShape(2, 4, 6)
+    physical = (2, 1)
+    phases = direction.phase_of_pd(
+        (committed.prefill, committed.decode), physical,
+    )
+    want, reason = direction.reconcile_pd(
+        pd.PdShape(2, 3, 5), committed, phases, shed_floor=physical,
+    )
+    assert (want.prefill, want.decode, want.engines) == (2, 3, 5)
+    assert reason.startswith("shed-in-ramp")
+    # The same shrink without the shed flag is still frozen.
+    want, reason = direction.reconcile_pd(
+        pd.PdShape(2, 3, 5), committed, phases,
+    )
+    assert want.decode == 4 and "freeze-ramp-up" in reason

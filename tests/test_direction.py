@@ -62,3 +62,31 @@ def test_settled_passes_through_up_and_down():
 def test_equal_proposal_always_passes():
     for p in (Phase.RAMP_UP, Phase.IN_DRAIN, Phase.SETTLED):
         assert reconcile(40, 40, p) == (40, "")
+
+
+# ---------- #20: a gated shed may leave a stuck ramp ----------
+
+def test_ramp_up_shed_drops_to_ready_count():
+    """committed=10, ready=3 (7 Pending). A shed proposing 2 takes off
+    only the not-ready surplus: want = ready = 3."""
+    out, reason = reconcile(2, 10, Phase.RAMP_UP, shed_floor=3)
+    assert out == 3
+    assert reason.startswith("shed-in-ramp")
+
+
+def test_ramp_up_shed_above_ready_count_passes_as_proposed():
+    """A shed already above ready (e.g. clamped up to the CR min) is
+    kept as proposed, not lowered to the floor."""
+    assert reconcile(5, 10, Phase.RAMP_UP, shed_floor=3)[0] == 5
+
+
+def test_ramp_up_non_shed_below_committed_still_freezes():
+    """No floor = not a shed (a step-up off a lagging ready count):
+    the freeze holds."""
+    out, reason = reconcile(3, 10, Phase.RAMP_UP, shed_floor=None)
+    assert out == 10 and reason.startswith("freeze-ramp-up")
+
+
+def test_shed_floor_does_not_touch_drain_or_settled():
+    assert reconcile(40, 34, Phase.IN_DRAIN, shed_floor=40)[0] == 34
+    assert reconcile(35, 40, Phase.SETTLED, shed_floor=40) == (35, "")
