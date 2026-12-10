@@ -229,6 +229,15 @@ class TestJobSurge:
                          depth_ratio=8.0)
         assert p.reason == "N=8 ratio=8.00 step=+10 cap=20"
 
+    @pytest.mark.parametrize("verdict", [Verdict.GREY, Verdict.COMFORTABLE])
+    def test_low_min_ratio_never_surges_unviolated(self, monkeypatch, verdict):
+        # JOB_SURGE_MIN_RATIO ≤ 1 reaches ratios that classify GREY or
+        # COMFORTABLE (ratio 1.0 is exactly maxDepth: GREY).
+        import decision_gen.triggers as triggers
+        monkeypatch.setattr(triggers, "J1A_MIN_RATIO", 0.5)
+        assert evaluate_job({"queue.depth": verdict}, current=4,
+                            gates=self.CLOSED, depth_ratio=1.0) is None
+
     def test_cap_at_or_below_one_still_adds_one(self, monkeypatch):
         # JOB_SURGE_CAP=1 would cap the target at ready: a rule that
         # fires must still move the count.

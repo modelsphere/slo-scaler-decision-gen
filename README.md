@@ -54,7 +54,7 @@ R1a / R1b / R1c. With `ratio = depth / ready / maxDepth` and
 
 | Rule | When | Gate | Target |
 |---|---|---|---|
-| J1a `rjob-surge` | `ratio ≥ JOB_SURGE_MIN_RATIO` | none | `min(ready + floor(ratio) × step, ceil(JOB_SURGE_CAP × ready))`, at least `ready + 1` |
+| J1a `rjob-surge` | VIOLATED and `ratio ≥ JOB_SURGE_MIN_RATIO` | none | `min(ready + floor(ratio) × step, ceil(JOB_SURGE_CAP × ready))`, at least `ready + 1` |
 | J1b `rjob-step-up` | any VIOLATED | `SCALE_UP_COOLDOWN_S` | `ready + step` |
 | J1c `rjob-shed` | all COMFORTABLE | down-cooldown + comfort | `ready − ceil(ready × SCALE_DOWN_STEP_FRAC)`, min 1 off |
 
@@ -62,7 +62,9 @@ J1a has no cooldown, like R1a. It is sized off ready replicas and capped at
 twice that, so during a ramp it can re-fire as pods become Ready, but
 committed never runs more than `JOB_SURGE_CAP`× ahead of what is up, and the
 surge stops once depth per replica falls under `JOB_SURGE_MIN_RATIO ×
-maxDepth`. There is no evidence floor: smooth the depth in the CR's
+maxDepth`. While a shed is still draining (ready > committed) a surge is held
+(`freeze-in-drain`) until the drain finishes, as R1a is. There is no evidence
+floor: smooth the depth in the CR's
 `queue.promql` (for example `max_over_time(...[2m])`) if a single scrape
 spike should not double the service.
 

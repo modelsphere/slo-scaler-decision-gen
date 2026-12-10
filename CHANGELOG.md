@@ -26,7 +26,7 @@ no `v` prefix; each tag publishes the image
 - Job surge, J1a `rjob-surge` (#22). A job whose queue depth per ready
   replica is at least `JOB_SURGE_MIN_RATIO` (2) × `maxDepth` scales up without
   waiting for the up-cooldown, like R1a on the LLM path: `N = floor(ratio)`
-  steps of `max(1, ceil(ready × 0.15))`, target capped at `JOB_SURGE_CAP` (2)
+  steps of `max(1, ceil(ready × SCALE_UP_STEP_FRAC))`, target capped at `JOB_SURGE_CAP` (2)
   × ready. Below the ratio, `rjob-step-up` keeps its 15-min cooldown. The job
   rules are now documented as J1a / J1b / J1c, the counterparts of R1a / R1b /
   R1c; the rule strings are unchanged apart from the new `rjob-surge`.

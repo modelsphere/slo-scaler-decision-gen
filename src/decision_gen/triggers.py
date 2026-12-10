@@ -171,7 +171,7 @@ def evaluate_job(verdicts, current, gates, depth_ratio=None):
     ready count.
 
     J1a surge (job analog of R1a), ungated:
-        depth_ratio ≥ J1A_MIN_RATIO → N = floor(depth_ratio),
+        any VIOLATED and depth_ratio ≥ J1A_MIN_RATIO → N = floor(depth_ratio),
         target = min(current + N × step, ceil(current × J1A_CAP)),
         floor current+1. step = max(1, ceil(current × R1B_STEP_FRAC)).
         For N ≥ 2 and the default cap the target never exceeds
@@ -191,7 +191,10 @@ def evaluate_job(verdicts, current, gates, depth_ratio=None):
     if not verdicts:
         return None
     step = max(1, math.ceil(current * R1B_STEP_FRAC))
-    if depth_ratio is not None and depth_ratio >= J1A_MIN_RATIO:
+    violated = any(v is Verdict.VIOLATED for v in verdicts.values())
+    # VIOLATED too: a JOB_SURGE_MIN_RATIO ≤ 1 must not surge a GREY queue.
+    if (violated and depth_ratio is not None
+            and depth_ratio >= J1A_MIN_RATIO):
         n = max(1, math.floor(depth_ratio))
         cap = math.ceil(current * J1A_CAP)
         target = max(current + 1, min(current + n * step, cap))
@@ -201,8 +204,7 @@ def evaluate_job(verdicts, current, gates, depth_ratio=None):
             reason=f"N={n} ratio={depth_ratio:.2f} step=+{target - current} "
                    f"cap={cap}",
         )
-    if gates.up_cooldown_open and any(
-            v is Verdict.VIOLATED for v in verdicts.values()):
+    if gates.up_cooldown_open and violated:
         return Proposal(
             replicas=current + step,
             rule="rjob-step-up",
