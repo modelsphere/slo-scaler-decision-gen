@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: decision-gen
-  version: 0.8.1
+  version: 0.9.0
   summary: Replica decisions for LLM inference services, from their SLOs and live signals.
   description: |
     decision-gen decides how many replicas each service should run and serves
@@ -37,8 +37,14 @@ info:
       workload stops resolving, until the CR is deleted.
     - A service whose workload has no ready replicas this tick stays listed at
       its last count.
-    - A tick that fails leaves the previous list in place.
+    - A tick that fails republishes the previous list.
     - Deleting the CR removes the service from the next list.
+
+    Every row is within its CR's current `[min, max]`. The last count a
+    service is held at is first pulled into the bounds, so lowering the max,
+    or setting `min = max = 0` to suspend, applies on the next tick even when
+    the workload is unreadable, has no ready replicas or the tick fails. A row
+    that is still outside its bounds is omitted, with an error log.
 
     A service that is not listed has no decision. That is not a decision of 0;
     a decision of 0 is listed as `active: 0`.
@@ -150,6 +156,8 @@ security: []
 tags:
   - name: decisions
     description: The replica decisions.
+  - name: fleets
+    description: ModelFleet traffic policy (`TRAFFIC_POLICY_MODE`).
   - name: health
     description: Probes.
 
@@ -187,6 +195,28 @@ paths:
                   - namespace: models
                     serviceId: glm-53
                     replicas: { active: 3 }
+        "503": { $ref: "#/components/responses/NotReady" }
+
+  /fleets:
+    get:
+      tags: [fleets]
+      summary: ModelFleet view and traffic-policy results
+      description: |
+        The result of the last fleet pass, which runs after each tick's
+        `/decisions` publish and never changes it. Per fleet: the resolved
+        members, the policy decision-gen computed, the policy on the object
+        and what the pass did with it.
+
+        Under `TRAFFIC_POLICY_MODE=off` there are no fleet reads and the
+        list is always empty. Otherwise this answers `503` until the first
+        pass has finished, like `/decisions`.
+      operationId: listFleets
+      responses:
+        "200":
+          description: The last fleet pass.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Fleets" }
         "503": { $ref: "#/components/responses/NotReady" }
 
   /healthz:
@@ -302,6 +332,81 @@ components:
                       type: integer
                       minimum: 0
                       description: What the DS spec is running today.
+
+    Fleets:
+      type: object
+      required: [mode, fleets]
+      properties:
+        mode: { type: string, enum: ["off", dry-run, apply] }
+        error:
+          type: string
+          description: Present when listing the ModelFleets failed (e.g. a 403 without the RBAC).
+        fleets:
+          type: array
+          items: { $ref: "#/components/schemas/Fleet" }
+
+    Fleet:
+      type: object
+      required: [namespace, name, result]
+      description: |
+        A fleet that is being deleted, or whose pass raised, carries only
+        `namespace`, `name` and `result`.
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        modelName: { type: string }
+        managed:
+          type: boolean
+          description: "Annotated `decision-gen.modelsphere.dev/traffic-policy: managed`; only these are written."
+        ownsTrafficPolicy:
+          type: boolean
+          description: Field manager `decision-gen` owns `spec.trafficPolicy`.
+        generation: { type: [integer, "null"] }
+        observedGeneration: { type: [integer, "null"] }
+        members:
+          type: array
+          items: { $ref: "#/components/schemas/FleetMember" }
+        computed:
+          description: The v0 policy, or null while any member is unresolved or all committed replicas are 0.
+          type: [array, "null"]
+          items: { $ref: "#/components/schemas/PolicyMember" }
+        live:
+          description: "`spec.trafficPolicy` as read from the object."
+          type: [object, "null"]
+        result:
+          type: string
+          description: |
+            What the pass did: `written`, `unchanged`, `held: …`,
+            `conflict: …`, `dry-run: would write`, `released`,
+            `dry-run: would release`, `not-managed`,
+            `deleting`, `error: …`, among others.
+        error: { type: string }
+
+    FleetMember:
+      type: object
+      properties:
+        name: { type: string }
+        serviceRef: { type: [string, "null"], description: "`<namespace>/<serviceId>`" }
+        hardware: { type: [string, "null"] }
+        disabled: { type: boolean }
+        pool: { type: [string, "null"] }
+        workloadKind: { type: [string, "null"] }
+        committedReplicas: { type: [integer, "null"] }
+        phase: { type: [string, "null"], description: From the fleet's status. }
+        readyReplicas: { type: [integer, "null"], description: From the fleet's status. }
+        tier: { type: [integer, "null"], description: From the fleet's status. }
+        effectiveWeight: { type: [integer, "null"], description: From the fleet's status. }
+        problem:
+          type: [string, "null"]
+          description: Why the member could not be resolved; any problem holds the fleet.
+
+    PolicyMember:
+      type: object
+      required: [name, tier, weight]
+      properties:
+        name: { type: string }
+        tier: { type: integer }
+        weight: { type: integer, description: Whole percent; a fleet's weights sum to 100. }
 
     Status:
       type: object

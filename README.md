@@ -166,6 +166,7 @@ All by environment variable:
 | `PROM_URL` | `http://kube-prometheus-stack-prometheus.monitoring:9090` | where the signals come from |
 | `PROM_TIMEOUT_S` | `5` | per-query timeout |
 | `DEFAULT_GPU_POOL` | unset | pool for a workload with no GPU-product pin; unset means the cluster's largest pool with a schedulable GPU, counting GPUs on all its nodes |
+| `LOG_STALE_S` | `90` | every LLM service holds while the request log is older than this, read from `max(bodylog_exporter_last_ts_seconds)`, or while that series is missing |
 | `JOB_SURGE_MIN_RATIO` | `2.0` | J1a: depth per replica, as a multiple of `maxDepth`, at which a job scales up without waiting for the cooldown |
 | `JOB_SURGE_CAP` | `2.0` | J1a: target ceiling, as a multiple of the ready count |
 | `TRAFFIC_POLICY_MODE` | `dry-run` | `off`: no fleet reads. `dry-run`: compute and show on `/fleets`, never write. `apply`: write opted-in fleets. Any other value stops the process at startup |
