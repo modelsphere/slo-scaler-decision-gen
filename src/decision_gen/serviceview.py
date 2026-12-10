@@ -648,7 +648,10 @@ class ServiceView:
             for kind, v in by_kind.items()
         }
         if is_job:
-            proposal = triggers.evaluate_job(flat_verdicts, current, gates)
+            proposal = triggers.evaluate_job(
+                flat_verdicts, current, gates,
+                depth_ratio=self._job_depth_ratio(readings, cr_spec, physical),
+            )
         else:
             # Evidence floors for R1a/R1b come in as sample counts.
             rej_count_reading = readings.get("rejection_count")
@@ -781,6 +784,19 @@ class ServiceView:
             missing_slo.append(f"queue.depth:{r.state}")
             verdicts["queue"]["depth"] = None
         return verdicts, missing_slo
+
+    @staticmethod
+    def _job_depth_ratio(readings, cr_spec, physical):
+        """Queue depth per ready replica ÷ maxDepth, for the J1a surge.
+
+        None unless the reading is ok and maxDepth is set: an empty queue
+        (`no_traffic`) or a missing one is no evidence of a backlog.
+        """
+        r = readings.get("queue_depth")
+        max_depth = int((cr_spec.get("queue") or {}).get("maxDepth") or 0)
+        if r is None or r.state != "ok" or max_depth <= 0:
+            return None
+        return r.value / max(physical, 1) / max_depth
 
     def _transition(self, readings, verdicts, placement, physical, now,
                     gates, phase, proposal, est, want, hold_reason,

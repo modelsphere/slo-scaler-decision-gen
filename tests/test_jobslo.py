@@ -169,6 +169,108 @@ class TestEvaluateJob:
         assert evaluate_job({}, current=4, gates=gates) is None
 
 
+class TestJobSurge:
+    """J1a `rjob-surge`: N = floor(ratio) steps, ungated, target ≤ 2× ready.
+
+    Both sides of each threshold: ratio 2 surges, 1.99 does not; the cap
+    binds where N × step would pass 2× ready and not before.
+    """
+
+    VIOL = {"queue.depth": Verdict.VIOLATED}
+    CLOSED = Gates(up_cooldown_open=False, shed_ready=False)
+
+    @pytest.mark.parametrize("ready,ratio,want", [
+        # ready, ratio,  target   (step = max(1, ceil(ready × 0.15)))
+        (1,   2.0,  2),            # 1 + 2×1 = 3 → cap 2
+        (1,   8.0,  2),
+        (4,   2.0,  6),            # 4 + 2×1
+        (4,   3.0,  7),
+        (4,   5.0,  8),            # 4 + 5 = 9 → cap 8
+        (10,  2.0, 14),            # 10 + 2×2
+        (10,  3.0, 16),
+        (10,  5.0, 20),            # 10 + 10 = 20 = cap
+        (10,  8.0, 20),            # cap
+        (40,  2.0, 52),            # 40 + 2×6
+        (40,  5.0, 70),
+        (40,  6.9, 76),            # floor → N=6, under cap
+        (40,  8.0, 80),            # 40 + 48 → cap 80
+    ])
+    def test_target_table(self, ready, ratio, want):
+        p = evaluate_job(self.VIOL, current=ready, gates=self.CLOSED,
+                         depth_ratio=ratio)
+        assert p.rule == "rjob-surge"
+        assert p.replicas == want
+
+    def test_fires_with_cooldown_closed(self):
+        p = evaluate_job(self.VIOL, current=4, gates=self.CLOSED,
+                         depth_ratio=2.0)
+        assert p is not None and p.rule == "rjob-surge"
+
+    def test_below_ratio_waits_for_cooldown(self):
+        assert evaluate_job(self.VIOL, current=4, gates=self.CLOSED,
+                            depth_ratio=1.99) is None
+        p = evaluate_job(self.VIOL, current=4,
+                         gates=Gates(up_cooldown_open=True, shed_ready=False),
+                         depth_ratio=1.99)
+        assert p.rule == "rjob-step-up" and p.replicas == 5
+
+    def test_surge_wins_over_open_cooldown(self):
+        p = evaluate_job(self.VIOL, current=10,
+                         gates=Gates(up_cooldown_open=True, shed_ready=False),
+                         depth_ratio=3.0)
+        assert p.rule == "rjob-surge" and p.replicas == 16
+
+    def test_no_ratio_no_surge(self):
+        assert evaluate_job(self.VIOL, current=4, gates=self.CLOSED,
+                            depth_ratio=None) is None
+
+    def test_reason_names_n_and_cap(self):
+        p = evaluate_job(self.VIOL, current=10, gates=self.CLOSED,
+                         depth_ratio=8.0)
+        assert p.reason == "N=8 ratio=8.00 step=+10 cap=20"
+
+    def test_cap_at_or_below_one_still_adds_one(self, monkeypatch):
+        # JOB_SURGE_CAP=1 would cap the target at ready: a rule that
+        # fires must still move the count.
+        import decision_gen.triggers as triggers
+        monkeypatch.setattr(triggers, "J1A_CAP", 1.0)
+        p = evaluate_job(self.VIOL, current=10, gates=self.CLOSED,
+                         depth_ratio=5.0)
+        assert p.replicas == 11
+
+    def test_never_aims_past_threshold(self):
+        """One jump never targets more than ready × ratio — the count that
+        brings depth/replica to exactly maxDepth at today's backlog — and
+        never more than 2× ready."""
+        for ready in range(1, 201):
+            for tenths in range(20, 121):
+                ratio = tenths / 10
+                p = evaluate_job(self.VIOL, current=ready, gates=self.CLOSED,
+                                 depth_ratio=ratio)
+                assert ready < p.replicas <= 2 * ready, (ready, ratio)
+                assert p.replicas <= ready * ratio, (ready, ratio)
+
+
+class TestJobDepthRatio:
+    def test_ratio_is_per_replica_over_maxdepth(self, job_cr_spec):
+        r = ServiceView._job_depth_ratio(
+            {"queue_depth": Reading(50, "ok")}, job_cr_spec, 2)
+        assert r == 5.0                          # 50 / 2 / 5
+
+    @pytest.mark.parametrize("reading", [
+        Reading(None, "no_traffic"),
+        Reading(None, "missing_series"),
+    ])
+    def test_not_ok_is_none(self, job_cr_spec, reading):
+        assert ServiceView._job_depth_ratio(
+            {"queue_depth": reading}, job_cr_spec, 2) is None
+
+    def test_unconfigured_is_none(self, job_cr_spec):
+        cr = dict(job_cr_spec, queue={"promql": "q"})
+        assert ServiceView._job_depth_ratio(
+            {"queue_depth": Reading(50, "ok")}, cr, 2) is None
+
+
 # ---------- ServiceView end-to-end ----------
 
 class TestJobView:
@@ -350,7 +452,8 @@ class TestControllerJobIntegration:
         ns, svc = "ns", "svc"
         self._setup_k8s(fake_k8s, ns, svc, replicas=2, gpr=1)
         fake_signals.set_replicas_ready(2)
-        fake_signals.set_queue_depth(ns, svc, 50)  # deep overshoot
+        # per=6, ratio 1.2: violated but under the J1a surge ratio
+        fake_signals.set_queue_depth(ns, svc, 12)
         c = _controller_with_job(fake_slo, fake_k8s, fake_signals, clock, job_cr_spec)
         c.tick()                                   # seed tick: commits 2
         clock.advance(UP_COOLDOWN_S + 1)
@@ -359,6 +462,23 @@ class TestControllerJobIntegration:
         rows = {(d["namespace"], d["serviceId"]): d["replicas"]["active"]
                 for d in snap["decisions"]}
         assert rows[(ns, svc)] == 3              # 2 + 1
+
+    def test_job_service_surges_without_cooldown(
+            self, fake_slo, fake_k8s, fake_signals, clock, job_cr_spec):
+        """J1a: a deep backlog moves the served count with the up-cooldown
+        still closed."""
+        ns, svc = "ns", "svc"
+        self._setup_k8s(fake_k8s, ns, svc, replicas=2, gpr=1)
+        fake_signals.set_replicas_ready(2)
+        fake_signals.set_queue_depth(ns, svc, 50)  # per=25, ratio 5
+        c = _controller_with_job(fake_slo, fake_k8s, fake_signals, clock, job_cr_spec)
+        c.tick()
+        clock.advance(60)                          # well inside the cooldown
+        c.tick()
+        snap = c.snapshot()
+        rows = {(d["namespace"], d["serviceId"]): d["replicas"]["active"]
+                for d in snap["decisions"]}
+        assert rows[(ns, svc)] == 4              # 2 + 5×1, capped at 2×2
 
     def test_job_service_does_not_exceed_cr_max(
             self, fake_slo, fake_k8s, fake_signals, clock, job_cr_spec):
@@ -474,3 +594,46 @@ class TestJobStuckRamp:
         assert t.proposal.rule == "rjob-shed" and t.proposal.replicas == 1
         assert t.want == 5                       # 6 - 1, not ready=2
         assert t.hold_reason.startswith("shed-in-ramp")
+
+
+class TestJobSurgeRamp:
+    """J1a over a ramp: a fixed backlog of 500, maxDepth 10, 10 ready.
+
+    The surge is sized off ready, so it re-fires as pods land, but it is
+    bounded: committed never runs past 2× ready or past backlog/maxDepth
+    (= 50, depth/replica exactly at maxDepth), and it stops once
+    ready > backlog / (2 × maxDepth) = 25.
+    """
+
+    def test_replay(self, job_cr_spec):
+        backlog, max_depth = 500, 10
+        cr = dict(job_cr_spec,
+                  queue={"maxDepth": max_depth, "promql": "q"},
+                  maximumDeployment={"type": "replica", "value": 100})
+        view = ServiceView("ns", "svc")
+        view.commit(10, now=0, cause="boot-seed")
+        readings = {"queue_depth": Reading(backlog, "ok")}
+        ready, now, rules = 10, 60, []
+        while True:
+            t = view.step(readings, _placement(spec_replicas=view.committed),
+                          cr, ready, now, kind="job")
+            if t.want != view.committed:
+                # Every move is J1a — the up-cooldown never opens here —
+                # and lands within 2× what is up right now.
+                assert t.proposal.rule == "rjob-surge"
+                assert t.want <= 2 * ready
+                view.commit(t.want, now=now, cause="test")
+            assert view.committed <= backlog / max_depth
+            rules.append((ready, t.proposal and t.proposal.rule, view.committed))
+            if ready == view.committed:
+                break
+            ready += 1                           # one pod lands per tick
+            now += 60
+
+        surged = [r for r, rule, _ in rules if rule == "rjob-surge"]
+        assert surged[0] == 10
+        assert max(surged) <= backlog // (2 * max_depth)    # ≤ 25
+        assert all(rule != "rjob-surge" for r, rule, _ in rules if r > 25)
+        # Lands at 1.5–2× maxDepth per replica, then J1b's gated step owns it.
+        final = view.committed
+        assert 2 * max_depth > backlog / final > max_depth
