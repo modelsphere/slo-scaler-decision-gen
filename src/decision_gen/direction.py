@@ -15,7 +15,10 @@ direction snaps to committed. No asymmetry, no exceptions.
 
   - RAMP_UP   (physical < committed): executor is still adding
               replicas. A proposal below committed would shed in-flight
-              capacity we haven't even received yet. Freeze up.
+              capacity we haven't even received yet. Freeze up —
+              except a gated shed, which passes down to a floor no
+              lower than the ready count, so a ramp stuck on Pending
+              pods can't pin them forever.
   - IN_DRAIN  (physical > committed): executor is draining after a
               shed. A proposal above committed would "grow back" into
               the not-yet-drained surplus. Freeze down.
@@ -54,21 +57,32 @@ def phase_of_pd(committed, physical):
     }
 
 
-def reconcile(proposed, committed, phase):
+def reconcile(proposed, committed, phase, shed_floor=None):
     """Return (replicas, reason).
 
     `reason` is the empty string on pass-through, or one of the named
     freezes. Both freezes carry the same shape so callers / tests can
     pattern-match the prefix `freeze-`.
+
+    `shed_floor`, passed only when the proposal is a shed, lets it
+    through RAMP_UP down to that floor (#20). Callers pass a floor no
+    lower than the ready count, so only the not-ready surplus comes off:
+    a ReplicaSet deletes unscheduled / Pending / not-Ready pods first.
+    Shed gates (down-cooldown + comfort sustain since the last commit)
+    keep this out of a normal ramp.
     """
     if phase is Phase.IN_DRAIN and proposed > committed:
         return committed, f"freeze-in-drain proposed={proposed} committed={committed}"
     if phase is Phase.RAMP_UP and proposed < committed:
+        if shed_floor is not None:
+            return max(proposed, shed_floor), (
+                f"shed-in-ramp proposed={proposed} floor={shed_floor} "
+                f"committed={committed}")
         return committed, f"freeze-ramp-up proposed={proposed} committed={committed}"
     return proposed, ""
 
 
-def reconcile_pd(proposed, committed, phases):
+def reconcile_pd(proposed, committed, phases, shed_floor=None):
     """Per-role `reconcile`. `proposed` / `committed` are PdShapes,
     `phases` the dict from `phase_of_pd`.
 
@@ -76,10 +90,14 @@ def reconcile_pd(proposed, committed, phases):
     is SETTLED passes through untouched even if its sibling is in
     RAMP_UP or IN_DRAIN. Reasons are concatenated with `|` so log
     parsers keep the `freeze-` prefix contract.
+
+    `shed_floor` is the physical (prefill, decode) pair, passed only on
+    a shed; see `reconcile`.
     """
+    p_floor, d_floor = shed_floor if shed_floor is not None else (None, None)
     p_new, p_reason = reconcile(
-        proposed.prefill, committed.prefill, phases["prefill"])
+        proposed.prefill, committed.prefill, phases["prefill"], p_floor)
     d_new, d_reason = reconcile(
-        proposed.decode,  committed.decode,  phases["decode"])
+        proposed.decode,  committed.decode,  phases["decode"],  d_floor)
     reasons = [r for r in (p_reason, d_reason) if r]
     return proposed.__class__(p_new, d_new, p_new + d_new), "|".join(reasons)

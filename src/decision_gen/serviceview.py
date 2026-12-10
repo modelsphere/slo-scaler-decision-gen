@@ -67,6 +67,7 @@ Transition = namedtuple("Transition", [
     "est",
     "want",
     "hold_reason",         # '' on propose, else e.g. 'hold-cooldown-up 1200s<1800s'
+                           # (a propose may still carry clamped-pd-* / shed-in-ramp)
     "skip",                # bool — controller must not touch this service this tick
     "pd_pool",             # pool name the pd_shape steps against (pdengine only)
     # pdengine services carry the whole PdShape here so the
@@ -461,6 +462,10 @@ class ServiceView:
                 (self.committed.prefill, self.committed.decode),
                 physical_pd,
             ),
+            # evaluate_pd sheds off committed, one role, ≤ one step:
+            # flooring at each role's ready count is enough (#20).
+            shed_floor=(physical_pd if proposal is not None
+                        and proposal.rule in triggers.SHED_RULES else None),
         )
         if d_reason:
             hold_reason = d_reason
@@ -670,7 +675,15 @@ class ServiceView:
             hold_reason = ""
 
         # ---- want stage: post-direction (R5 symmetric, I4) ----
-        want, d_reason = direction.reconcile(est, self.committed, phase)
+        # A shed in RAMP_UP drops one step off committed, never below the
+        # ready count (#20): a short dip in ready pods (rollout, crash)
+        # must not turn one step into committed - ready.
+        shed_floor = None
+        if proposal is not None and proposal.rule in triggers.SHED_RULES:
+            shed_floor = max(physical,
+                             self.committed - triggers.shed_step(self.committed))
+        want, d_reason = direction.reconcile(
+            est, self.committed, phase, shed_floor=shed_floor)
         if d_reason:
             hold_reason = d_reason
 
