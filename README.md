@@ -45,6 +45,29 @@ their arguments — no clock, no state, no environment. Cooldown and comfort rea
 them as plain booleans, decided elsewhere, so a rule cannot accidentally depend
 on when it ran.
 
+### Job sizing (J1a / J1b / J1c)
+
+A `JobSLORequirement` is sized on queue depth per ready replica against its
+`queue.maxDepth`. Its three rules are the job counterparts of the LLM rules
+R1a / R1b / R1c. With `ratio = depth / ready / maxDepth` and
+`step = max(1, ceil(ready × SCALE_UP_STEP_FRAC))`:
+
+| Rule | When | Gate | Target |
+|---|---|---|---|
+| J1a `rjob-surge` | VIOLATED and `ratio ≥ JOB_SURGE_MIN_RATIO` | none | `min(ready + floor(ratio) × step, ceil(JOB_SURGE_CAP × ready))`, at least `ready + 1` |
+| J1b `rjob-step-up` | any VIOLATED | `SCALE_UP_COOLDOWN_S` | `ready + step` |
+| J1c `rjob-shed` | all COMFORTABLE | down-cooldown + comfort | `ready − ceil(ready × SCALE_DOWN_STEP_FRAC)`, min 1 off |
+
+J1a has no cooldown, like R1a. It is sized off ready replicas and capped at
+twice that, so during a ramp it can re-fire as pods become Ready, but
+committed never runs more than `JOB_SURGE_CAP`× ahead of what is up, and the
+surge stops once depth per replica falls under `JOB_SURGE_MIN_RATIO ×
+maxDepth`. While a shed is still draining (ready > committed) a surge is held
+(`freeze-in-drain`) until the drain finishes, as R1a is. There is no evidence
+floor: smooth the depth in the CR's
+`queue.promql` (for example `max_over_time(...[2m])`) if a single scrape
+spike should not double the service.
+
 After every service has a proposal, a global allocator hands out the finite pool.
 That stage is pure too: same inputs, same allocation.
 
@@ -143,6 +166,8 @@ All by environment variable:
 | `PROM_URL` | `http://kube-prometheus-stack-prometheus.monitoring:9090` | where the signals come from |
 | `PROM_TIMEOUT_S` | `5` | per-query timeout |
 | `DEFAULT_GPU_POOL` | unset | pool for a workload with no GPU-product pin; unset means the cluster's largest pool with a schedulable GPU, counting GPUs on all its nodes |
+| `JOB_SURGE_MIN_RATIO` | `2.0` | J1a: depth per replica, as a multiple of `maxDepth`, at which a job scales up without waiting for the cooldown |
+| `JOB_SURGE_CAP` | `2.0` | J1a: target ceiling, as a multiple of the ready count |
 | `TRAFFIC_POLICY_MODE` | `dry-run` | `off`: no fleet reads. `dry-run`: compute and show on `/fleets`, never write. `apply`: write opted-in fleets. Any other value stops the process at startup |
 | `LOG_LEVEL` | `INFO` | applies to this process only — the Kubernetes client dumps whole HTTP bodies at DEBUG and is capped at WARNING regardless |
 

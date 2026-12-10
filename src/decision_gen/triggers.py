@@ -1,4 +1,10 @@
-"""R1a / R1b / R1c sizing rules, applied top-down, first match wins.
+"""R1a / R1b / R1c sizing rules (LLM) and J1a / J1b / J1c (job), applied
+top-down, first match wins.
+
+The job family mirrors the LLM one on a queue-depth signal:
+J1a `rjob-surge` (ungated, like R1a), J1b `rjob-step-up` (like R1b),
+J1c `rjob-shed` (like R1c). Same roles, not the same code: the inputs
+and formulas differ, see `evaluate_job`.
 
 Pure. No state, no clock, no env — every input arrives as an argument;
 every decision is a function of them. What this module does NOT know
@@ -39,6 +45,11 @@ R1A_CAP_CLEAN_SLO     = _env_float("SCALE_UP_MULTIPLIER_CAP_CLEAN_SLO", 1.2)
 R1B_STEP_FRAC         = _env_float("SCALE_UP_STEP_FRAC",       0.15)
 R1C_STEP_FRAC         = _env_float("SCALE_DOWN_STEP_FRAC",     0.15)
 
+# J1a job surge: ungated once depth/replica reaches MIN_RATIO × maxDepth;
+# target capped at CAP × ready.
+J1A_MIN_RATIO         = _env_float("JOB_SURGE_MIN_RATIO",      2.0)
+J1A_CAP               = _env_float("JOB_SURGE_CAP",            2.0)
+
 # Evidence floors: a high rate off tiny N is noise, not signal.
 R1A_MIN_REJECTIONS    = _env_float("R1A_MIN_REJECTIONS_2M",    5.0)   # over 2m
 R1B_MIN_REQUESTS      = _env_float("R1B_MIN_REQUESTS_5M",     20.0)   # over 5m
@@ -49,8 +60,9 @@ R1B_MIN_REQUESTS      = _env_float("R1B_MIN_REQUESTS_5M",     20.0)   # over 5m
 Gates = namedtuple("Gates", ["up_cooldown_open", "shed_ready"])
 
 # Absolute target (P4). rule: 'r1a-fire' | 'r1b-steady' | 'r1c-shed',
-# or 'rjob-step-up' | 'rjob-shed' on the job path. `replicas` is an
-# int for replica/job proposals and a pd.PdShape for pdengine ones —
+# or 'rjob-surge' | 'rjob-step-up' | 'rjob-shed' (J1a/J1b/J1c) on the
+# job path. `replicas` is an int for replica/job proposals and a
+# pd.PdShape for pdengine ones —
 # the PD axis is prefill/decode engines instead of bundles on n.
 # Signal → role is the policy: ttft speaks for prefill, otps for
 # decode, rejection for both. reason is human-readable, with
@@ -63,7 +75,7 @@ SHED_RULES = frozenset({"r1c-shed", "rjob-shed"})
 
 
 def shed_step(current):
-    """One R1c / job shed step off `current`: 15%, min 1."""
+    """One R1c / J1c shed step off `current`: 15%, min 1."""
     return max(1, math.ceil(current * R1C_STEP_FRAC))
 
 
@@ -151,23 +163,48 @@ def quiet_shed(verdicts, rejection_rate, current, frac=R1C_STEP_FRAC):
     )
 
 
-def evaluate_job(verdicts, current, gates):
-    """JobSLO sizing rule — step-only, depth-driven.
+def evaluate_job(verdicts, current, gates, depth_ratio=None):
+    """JobSLO sizing rules J1a / J1b / J1c — depth-driven.
 
-    No fire-alarm analog: a queue spike with depth >> maxDepth proposes
-    the same step as a mild overshoot; evidence floors are the CR's
-    PromQL responsibility (e.g. `... or vector(0)` for idle-zero).
+    `depth_ratio` is queue depth per ready replica ÷ maxDepth; None when
+    the depth reading isn't ok (no evidence, no surge). `current` is the
+    ready count.
 
-    Step-up: any VIOLATED + up_cooldown_open → +R1B_STEP_FRAC, min 1.
-    Shed:    all COMFORTABLE + shed_ready     → −R1C_STEP_FRAC, min 1.
+    J1a surge (job analog of R1a), ungated:
+        any VIOLATED and depth_ratio ≥ J1A_MIN_RATIO → N = floor(depth_ratio),
+        target = min(current + N × step, ceil(current × J1A_CAP)),
+        floor current+1. step = max(1, ceil(current × R1B_STEP_FRAC)).
+        For N ≥ 2 and the default cap the target never exceeds
+        current × depth_ratio — the count that brings depth/replica to
+        exactly maxDepth at today's backlog — so one jump never aims past
+        the threshold. The cap is on ready, so committed can't run more
+        than CAP× ahead of what is actually up, however many ticks fire;
+        that, not a cooldown, is what spaces surges during a ramp. No
+        evidence floor: smoothing is the CR's PromQL responsibility
+        (e.g. `max_over_time(...[2m])`).
+    J1b step-up (R1b analog): any VIOLATED + up_cooldown_open → +step.
+    J1c shed (R1c analog):    all COMFORTABLE + shed_ready → −R1C step.
+
     GREY is not comfy (R3); verdict=None (missing signal) is the caller's
     hold path — we never see it here.
     """
     if not verdicts:
         return None
-    if gates.up_cooldown_open and any(
-            v is Verdict.VIOLATED for v in verdicts.values()):
-        step = max(1, math.ceil(current * R1B_STEP_FRAC))
+    step = max(1, math.ceil(current * R1B_STEP_FRAC))
+    violated = any(v is Verdict.VIOLATED for v in verdicts.values())
+    # VIOLATED too: a JOB_SURGE_MIN_RATIO ≤ 1 must not surge a GREY queue.
+    if (violated and depth_ratio is not None
+            and depth_ratio >= J1A_MIN_RATIO):
+        n = max(1, math.floor(depth_ratio))
+        cap = math.ceil(current * J1A_CAP)
+        target = max(current + 1, min(current + n * step, cap))
+        return Proposal(
+            replicas=target,
+            rule="rjob-surge",
+            reason=f"N={n} ratio={depth_ratio:.2f} step=+{target - current} "
+                   f"cap={cap}",
+        )
+    if gates.up_cooldown_open and violated:
         return Proposal(
             replicas=current + step,
             rule="rjob-step-up",
