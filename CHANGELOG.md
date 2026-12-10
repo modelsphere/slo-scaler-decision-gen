@@ -8,6 +8,19 @@ no `v` prefix; each tag publishes the image
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
+### Upgrade notes
+- Reading ModelFleets needs `get`/`list`/`watch` on
+  `modelfleets.routing.modelsphere.dev`, and `TRAFFIC_POLICY_MODE=apply` also
+  needs `patch`: chart `llm-slo-decision-gen` 0.4.0 or newer grants them.
+  Without them the default `dry-run` logs a 403 and `/fleets` reports the
+  error; scaling decisions are unaffected.
+- Every LLM service now holds while the request log is stale or its freshness
+  series is missing (see Fixed). Every bodylog-exporter release exports
+  `bodylog_exporter_last_ts_seconds`, but a cluster whose Prometheus does not
+  scrape the exporter holds every LLM service at its committed count.
+
 ### Added
 - ModelFleet traffic policy, v0 (#18). Each tick, after `/decisions` is
   published, decision-gen reads every `ModelFleet`
@@ -208,7 +221,8 @@ First tagged release.
 - The Dockerfile's base image and PyPI index are build args that default to
   the public ones.
 
-[Unreleased]: https://github.com/modelsphere/slo-scaler-decision-gen/compare/0.8.1...HEAD
+[Unreleased]: https://github.com/modelsphere/slo-scaler-decision-gen/compare/0.9.0...HEAD
+[0.9.0]: https://github.com/modelsphere/slo-scaler-decision-gen/compare/0.8.1...0.9.0
 [0.8.1]: https://github.com/modelsphere/slo-scaler-decision-gen/compare/0.8.0...0.8.1
 [0.8.0]: https://github.com/modelsphere/slo-scaler-decision-gen/compare/0.7.0...0.8.0
 [0.7.0]: https://github.com/modelsphere/slo-scaler-decision-gen/compare/0.6.0...0.7.0
